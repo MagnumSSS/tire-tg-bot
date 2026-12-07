@@ -1,0 +1,13 @@
+.git
+.gradle
+build
+logs
+.env
+*.log
+*.sql
+*.sql.gz
+*.md
+*.patch
+repomix*.xml
+output.txt
+scripts

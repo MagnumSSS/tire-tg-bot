@@ -14,6 +14,9 @@ db-backup
 #other
 bin
 .env
+app.jar
+app.jar.new
+logs/
 repomix-output.xml
 changes.txt
 repomix*.xml
