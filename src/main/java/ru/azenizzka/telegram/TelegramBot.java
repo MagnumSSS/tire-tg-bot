@@ -91,6 +91,7 @@ public class TelegramBot extends TelegramLongPollingBot {
               && !configuration.getAdminChatId().isBlank()
               && configuration.getAdminChatId().equals(chatId))
           || (configuration.getAuditLogChatId() != null
+              && !configuration.getAuditLogChatId().isBlank()
               && configuration.getAuditLogChatId().equals(chatId))) {
         person.setAdmin(true);
       }
@@ -146,12 +147,30 @@ public class TelegramBot extends TelegramLongPollingBot {
         || msg.contains("forbidden");
   }
 
+  private String extractErrorReason(TelegramApiException e) {
+    if (e instanceof TelegramApiRequestException reqEx && reqEx.getApiResponse() != null) {
+      return reqEx.getApiResponse();
+    }
+    return e.getMessage();
+  }
+
   private void cleanupDeadPerson(String chatId, String reason) {
     try {
       Person dead = personRepository.findByChatId(chatId);
       if (dead != null
           && !chatId.equals(configuration.getAuditLogChatId())
           && !chatId.equals(configuration.getAdminChatId())) {
+        if (dead.isBanned()) {
+          log.info("Забаненный чат {} не удаляется из БД ({})", chatId, reason);
+          return;
+        }
+        String reasonLower = reason != null ? reason.toLowerCase() : "";
+        if (chatId.startsWith("-") && reasonLower.contains("have no rights to send a message")) {
+          dead.setNotificationsEnabled(false);
+          personRepository.save(dead);
+          log.info("Отключены уведомления для чата {} без прав на отправку ({})", chatId, reason);
+          return;
+        }
         personRepository.delete(dead);
         log.info("Удален неактивный/заблокировавший чат {} из БД ({})", chatId, reason);
       }
@@ -208,7 +227,7 @@ public class TelegramBot extends TelegramLongPollingBot {
       }
     } catch (TelegramApiException e) {
       if (isDeadUserError(e)) {
-        cleanupDeadPerson(chatId, e.getMessage());
+        cleanupDeadPerson(chatId, extractErrorReason(e));
       } else {
         log.error("Не удалось отправить авто-расписание в чат {}: {}", chatId, e.getMessage());
       }
@@ -272,7 +291,7 @@ public class TelegramBot extends TelegramLongPollingBot {
                     errors++;
                   }
                 } else if (isDeadUserError(e)) {
-                  cleanupDeadPerson(message.getChatId(), e.getMessage());
+                  cleanupDeadPerson(message.getChatId(), extractErrorReason(e));
                   blocked++;
                 } else {
                   log.warn("Ошибка рассылки в chatId {}: {}", message.getChatId(), e.getMessage());
@@ -280,7 +299,7 @@ public class TelegramBot extends TelegramLongPollingBot {
                 }
               } catch (org.telegram.telegrambots.meta.exceptions.TelegramApiException e) {
                 if (isDeadUserError(e)) {
-                  cleanupDeadPerson(message.getChatId(), e.getMessage());
+                  cleanupDeadPerson(message.getChatId(), extractErrorReason(e));
                   blocked++;
                 } else {
                   log.warn("Ошибка рассылки в chatId {}: {}", message.getChatId(), e.getMessage());
@@ -345,7 +364,7 @@ public class TelegramBot extends TelegramLongPollingBot {
                 ex.getMessage());
           }
         } else if (isDeadUserError(e)) {
-          cleanupDeadPerson(message.getChatId(), e.getMessage());
+          cleanupDeadPerson(message.getChatId(), extractErrorReason(e));
         } else {
           log.error(
               "Не удалось отправить сообщение в chatId {}: {}",
@@ -354,7 +373,7 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
       } catch (TelegramApiException e) {
         if (isDeadUserError(e)) {
-          cleanupDeadPerson(message.getChatId(), e.getMessage());
+          cleanupDeadPerson(message.getChatId(), extractErrorReason(e));
         } else {
           log.error(
               "Не удалось отправить сообщение в chatId {}: {}",

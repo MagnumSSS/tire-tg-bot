@@ -6,6 +6,7 @@ import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.objects.Message;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardRemove;
 import ru.azenizzka.entities.Person;
@@ -37,10 +38,27 @@ public class CommandsHandler implements Handler {
   private final AboutCommand aboutCommand;
 
   public List<SendMessage> handleGroupCommand(Update update, Person person) {
-    String rawText = update.getMessage().getText().trim();
-    String cleaned = rawText.replaceAll("@\\S+", "").trim();
+    Message message = update.getMessage();
+    String rawText = message.getText().trim();
+    String[] firstSplit = rawText.split("\\s+", 2);
+    String firstToken = firstSplit[0];
+    int atIdx = firstToken.indexOf('@');
+    if (atIdx != -1) {
+      String mentionedBot = firstToken.substring(atIdx + 1);
+      TelegramBot bot = TelegramBot.getInstance();
+      String botUsername = bot != null ? bot.getBotUsername() : null;
+      if (botUsername != null
+          && !botUsername.isBlank()
+          && !mentionedBot.equalsIgnoreCase(botUsername)) {
+        return List.of();
+      }
+      firstToken = firstToken.substring(0, atIdx);
+    }
+
+    String cleaned =
+        firstSplit.length > 1 ? (firstToken + " " + firstSplit[1]).trim() : firstToken.trim();
     String lower = cleaned.toLowerCase();
-    Long fromUserId = update.getMessage().getFrom().getId();
+    String commandWord = lower.split("\\s+", 2)[0];
 
     if (lower.equals("/start") || lower.equals("/help")) {
       SendMessage msg =
@@ -61,8 +79,8 @@ public class CommandsHandler implements Handler {
       return List.of(msg);
     }
 
-    if (lower.startsWith("/group")) {
-      if (!TelegramBot.getInstance().isGroupAdmin(person.getChatId(), fromUserId)) {
+    if (commandWord.equals("/group")) {
+      if (!isGroupAdminAuthorized(message, person.getChatId())) {
         return List.of(
             new ErrorMessage(
                 person.getChatId(), "⛔ Менять группу беседы могут только администраторы чата!"));
@@ -94,7 +112,7 @@ public class CommandsHandler implements Handler {
     }
 
     if (lower.equals("/minimalist") || lower.equals("/min")) {
-      if (!TelegramBot.getInstance().isGroupAdmin(person.getChatId(), fromUserId)) {
+      if (!isGroupAdminAuthorized(message, person.getChatId())) {
         return List.of(
             new ErrorMessage(
                 person.getChatId(), "⛔ Менять настройки беседы могут только администраторы чата!"));
@@ -109,6 +127,11 @@ public class CommandsHandler implements Handler {
     }
 
     if (lower.equals("/settings")) {
+      if (!isGroupAdminAuthorized(message, person.getChatId())) {
+        return List.of(
+            new ErrorMessage(
+                person.getChatId(), "⛔ Менять настройки беседы могут только администраторы чата!"));
+      }
       return settingsCommand.handle(update, person);
     }
 
@@ -164,6 +187,18 @@ public class CommandsHandler implements Handler {
     }
 
     return List.of();
+  }
+
+  private boolean isGroupAdminAuthorized(Message message, String chatId) {
+    if (message.getSenderChat() != null
+        && chatId.equals(message.getSenderChat().getId().toString())) {
+      return true;
+    }
+    if (message.getFrom() == null) {
+      return false;
+    }
+    TelegramBot bot = TelegramBot.getInstance();
+    return bot != null && bot.isGroupAdmin(chatId, message.getFrom().getId());
   }
 
   @Override

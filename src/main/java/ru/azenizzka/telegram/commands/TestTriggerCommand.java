@@ -32,7 +32,7 @@ public class TestTriggerCommand implements Command {
 
   @Override
   public boolean isRequiredAdminRights() {
-    return false;
+    return true;
   }
 
   @Override

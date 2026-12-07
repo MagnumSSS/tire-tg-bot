@@ -59,8 +59,10 @@ public class MasterHandler implements Handler {
             ? update.getMessage().getText().trim()
             : "";
 
+    String auditChatId = configuration.getAuditLogChatId();
+
     // 1. Аудит-чат
-    if (person.getChatId().equals(configuration.getAuditLogChatId())) {
+    if (auditChatId != null && !auditChatId.isBlank() && auditChatId.equals(person.getChatId())) {
       person.setAdmin(true);
       List<SendMessage> auditMessages = auditLogHandler.handle(update, person);
       if (!auditMessages.isEmpty()) {
@@ -71,6 +73,8 @@ public class MasterHandler implements Handler {
       }
       return List.of();
     }
+
+    refreshExpiredBan(person);
 
     // 2. Обычные групповые чаты (работаем ТОЛЬКО по слэш-командам)
     if (person.getChatId().startsWith("-")) {
@@ -133,18 +137,21 @@ public class MasterHandler implements Handler {
         case DAY -> messages.addAll(recessHandler.handle(update, person));
       }
 
-      boolean hasError = messages.stream().anyMatch(m -> m instanceof ErrorMessage);
-
-      if (hasError) {
-        messages.addAll(auditLogHandler.handle(update, person));
-      }
-
     } catch (Exception e) {
       log.error("Unhandled exception for user {}: ", person.getChatId(), e);
       messages.add(new ErrorMessage(person.getChatId(), "Произошла системная ошибка."));
-      messages.addAll(auditLogHandler.handle(update, person));
     }
 
     return messages;
+  }
+
+  private void refreshExpiredBan(Person person) {
+    if (person.isBanned()
+        && person.getBanUntil() != null
+        && System.currentTimeMillis() >= person.getBanUntil()) {
+      person.setBanned(false);
+      person.setBanUntil(null);
+      person.setBanReason(null);
+    }
   }
 }

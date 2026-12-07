@@ -24,7 +24,7 @@ public class ReportCommand implements Command {
 
   @Override
   public boolean isRequiredAdminRights() {
-    return false;
+    return true;
   }
 
   @Override

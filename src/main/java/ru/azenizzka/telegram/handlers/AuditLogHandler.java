@@ -1,16 +1,19 @@
 package ru.azenizzka.telegram.handlers;
 
 import java.util.List;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.Message;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import ru.azenizzka.configuration.TelegramBotConfiguration;
 import ru.azenizzka.entities.Person;
 import ru.azenizzka.repositories.PersonRepository;
 import ru.azenizzka.telegram.TelegramBot;
 
 @Component
+@Slf4j
 public class AuditLogHandler implements Handler {
   private final TelegramBotConfiguration configuration;
   private final PersonRepository personRepository;
@@ -23,12 +26,22 @@ public class AuditLogHandler implements Handler {
 
   @Override
   public List<SendMessage> handle(Update update, Person person) {
+    String auditChatId = configuration.getAuditLogChatId();
+    if (person == null
+        || auditChatId == null
+        || auditChatId.isBlank()
+        || !auditChatId.equals(person.getChatId())
+        || !person.isAdmin()) {
+      return List.of();
+    }
+
     Message message = update.getMessage();
     if (message == null || !message.hasText()) return List.of();
 
     String text = message.getText().trim();
+    String cmd = text.split("\\s+", 2)[0].toLowerCase();
 
-    if (text.startsWith("/ban")) {
+    if (cmd.equals("/ban")) {
       String[] parts = text.split("\\s+", 4);
       if (parts.length < 3) {
         return List.of(
@@ -76,14 +89,9 @@ public class AuditLogHandler implements Handler {
               : new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm")
                   .format(new java.util.Date(banUntil));
 
-      try {
-        TelegramBot.getInstance()
-            .execute(
-                new SendMessage(
-                    banPerson.getChatId(),
-                    "🚫 Вы забанены в боте.\nПричина: " + reason + "\nРазбан: " + unbanDate));
-      } catch (Exception e) {
-      }
+      notifyUserQuietly(
+          banPerson.getChatId(),
+          "🚫 Вы забанены в боте.\nПричина: " + reason + "\nРазбан: " + unbanDate);
 
       return List.of(
           new SendMessage(
@@ -91,7 +99,7 @@ public class AuditLogHandler implements Handler {
               "✅ Пользователь " + target + " забанен до " + unbanDate));
     }
 
-    if (text.startsWith("/unban")) {
+    if (cmd.equals("/unban")) {
       String[] parts = text.split("\\s+", 2);
       if (parts.length < 2) {
         return List.of(
@@ -117,13 +125,8 @@ public class AuditLogHandler implements Handler {
       unbanPerson.setBanReason(null);
       personRepository.save(unbanPerson);
 
-      try {
-        TelegramBot.getInstance()
-            .execute(
-                new SendMessage(
-                    unbanPerson.getChatId(), "✅ Ваш доступ к боту восстановлен администратором."));
-      } catch (Exception e) {
-      }
+      notifyUserQuietly(
+          unbanPerson.getChatId(), "✅ Ваш доступ к боту восстановлен администратором.");
 
       return List.of(
           new SendMessage(
@@ -139,8 +142,12 @@ public class AuditLogHandler implements Handler {
         if (m.find()) {
           String targetId = m.group(1);
           try {
-            TelegramBot.getInstance()
-                .execute(new SendMessage(targetId, "📩 Ответ от разработчика:\n\n" + text));
+            TelegramBot bot = TelegramBot.getInstance();
+            if (bot == null) {
+              return List.of(
+                  new SendMessage(configuration.getAuditLogChatId(), "❌ Бот не инициализирован."));
+            }
+            bot.execute(new SendMessage(targetId, "📩 Ответ от разработчика:\n\n" + text));
             return List.of(
                 new SendMessage(
                     configuration.getAuditLogChatId(),
@@ -155,5 +162,17 @@ public class AuditLogHandler implements Handler {
     }
 
     return List.of();
+  }
+
+  private void notifyUserQuietly(String chatId, String text) {
+    TelegramBot bot = TelegramBot.getInstance();
+    if (bot == null) {
+      return;
+    }
+    try {
+      bot.execute(new SendMessage(chatId, text));
+    } catch (TelegramApiException e) {
+      log.debug("Не удалось уведомить пользователя {}: {}", chatId, e.getMessage());
+    }
   }
 }
