@@ -4,6 +4,9 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    mem_limit: 384m
+    memswap_limit: 512m
+    oom_kill_disable: false
     environment:
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv4Stack=true"
       DB_HOST: db
@@ -27,6 +30,9 @@ services:
   db:
     image: postgres:17
     restart: unless-stopped
+    mem_limit: 192m
+    memswap_limit: 256m
+    oom_kill_disable: false
     environment:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
