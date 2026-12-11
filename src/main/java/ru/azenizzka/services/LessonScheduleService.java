@@ -134,16 +134,33 @@ public class LessonScheduleService {
           + MessagesConfig.NO_LESSONS_MESSAGE;
     }
 
-    StringBuilder result =
-        new StringBuilder("📌 *Расписание " + groupNum + " группы*\n*" + label + "*\n\n");
+    return "📌 *Расписание "
+        + groupNum
+        + " группы*\n*"
+        + label
+        + "*\n\n"
+        + formatLessonsBody(lessons, day, minimalist, bellScheduleService);
+  }
+
+  /** Форматирует список пар дня в текст расписания с кабинетами и временем звонков. */
+  public static String formatLessonsBody(
+      List<List<String>> lessons,
+      Day day,
+      boolean minimalist,
+      BellScheduleService bellScheduleService) {
+    StringBuilder result = new StringBuilder();
     for (List<String> list : lessons) {
       String rawNum = list.get(0) != null ? list.get(0).trim() : "";
-      int lessonNum = 0;
-      try {
-        lessonNum = Integer.parseInt(rawNum.replaceAll("[^0-9]", ""));
-      } catch (Exception ignored) {
+      int lessonNum = -1;
+      String digits = rawNum.replaceAll("[^0-9]", "");
+      if (!digits.isEmpty()) {
+        try {
+          lessonNum = Integer.parseInt(digits);
+        } catch (NumberFormatException e) {
+          log.debug("Некорректный номер пары '{}': {}", rawNum, e.getMessage());
+        }
       }
-      String bellTime = lessonNum > 0 ? bellScheduleService.getBellTime(day, lessonNum) : "";
+      String bellTime = lessonNum >= 0 ? bellScheduleService.getBellTime(day, lessonNum) : "";
       String displayNum = rawNum.isBlank() ? "0" : rawNum;
       result.append("*").append(displayNum).append(" пара:* ").append(list.get(1)).append("\n");
       if (list.size() > 2 && list.get(2) != null && !list.get(2).isBlank()) {
@@ -171,6 +188,10 @@ public class LessonScheduleService {
 
   public static Document parseRawSheetHtml(String rawHtml) {
     return ru.azenizzka.utils.HtmlTableNormalizer.parseCleanHtml(rawHtml);
+  }
+
+  void parseRawSheet(String rawHtml) {
+    parseRawSheetIntoCache(rawHtml, scheduleCache, rawLessonsCache);
   }
 
   public void parseRawSheetIntoCache(
@@ -823,224 +844,110 @@ public class LessonScheduleService {
     Collection<Integer> groupCols = colToGroup.keySet();
     int totalLessonsExtracted = 0;
 
-    if (anchorRow != -1 && anchorRow + 36 < grid.length) {
-      // Основной режим по эталону vibebunker (pandas_parser4fn.py):
-      // жесткие смещения дней недели относительно якоря (ПН=+1, ВТ=+7, СР=+13, ЧТ=+19, ПТ=+25,
-      // СБ=+31)
+    Map<Integer, Day> rowToDay = mapRowsToDays(grid, scheduleStartIndex, firstGroupCol, groupCols);
+    Map<String, String> prevRoomMap = new HashMap<>();
+    Map<String, String> prevSubjectMap = new HashMap<>();
+    Day activeRowDay = null;
+    int lastRowPairInDay = 0;
+
+    for (int r = scheduleStartIndex; r < grid.length; r++) {
+      Day currentDayRow = rowToDay.get(r);
+      if (currentDayRow == null) {
+        continue;
+      }
+
+      if (currentDayRow != activeRowDay) {
+        activeRowDay = currentDayRow;
+        lastRowPairInDay = 0;
+      }
+
+      String rowPair = findRowPairNumber(grid, r, firstGroupCol, groupCols);
+      int rowPairInt = parsePairNumberOrDefault(rowPair, 0);
+
       for (Map.Entry<Integer, String> entry : colToGroup.entrySet()) {
-        int startCol = entry.getKey();
+        int gCol = entry.getKey();
         String groupNum = entry.getValue();
 
-        newScheduleCache.computeIfAbsent(groupNum, k -> new HashMap<>());
-        Map<Day, String> dayMap = newScheduleCache.get(groupNum);
+        String rawPair =
+            (gCol < grid[r].length && grid[r][gCol] != null) ? sanitizeMarkdown(grid[r][gCol]) : "";
+        String discipline =
+            (gCol + 1 < grid[r].length && grid[r][gCol + 1] != null)
+                ? sanitizeMarkdown(grid[r][gCol + 1])
+                : "";
+        String room =
+            (gCol + 2 < grid[r].length && grid[r][gCol + 2] != null)
+                ? sanitizeMarkdown(grid[r][gCol + 2])
+                : "";
 
-        newRawCache.computeIfAbsent(groupNum, k -> new HashMap<>());
-        Map<Day, List<List<String>>> rawDayMap = newRawCache.get(groupNum);
-
-        for (Day day : STUDY_DAYS) {
-          int startRow = anchorRow + DAY_OFFSETS.get(day);
-          String prevRoom = null;
-          String prevSubject = null;
-
-          for (int r = startRow; r < Math.min(startRow + 6, grid.length); r++) {
-            String rawPair =
-                (startCol < grid[r].length && grid[r][startCol] != null)
-                    ? sanitizeMarkdown(grid[r][startCol])
-                    : "";
-            String discipline =
-                (startCol + 1 < grid[r].length && grid[r][startCol + 1] != null)
-                    ? sanitizeMarkdown(grid[r][startCol + 1])
-                    : "";
-            String room =
-                (startCol + 2 < grid[r].length && grid[r][startCol + 2] != null)
-                    ? sanitizeMarkdown(grid[r][startCol + 2])
-                    : "";
-
-            String rowPair = findRowPairNumber(grid, r, firstGroupCol, groupCols);
-            boolean isPairDigit = PAIR_DIGIT_PATTERN.matcher(pairNumOrEmpty(rawPair)).matches();
-            String pairNum = rawPair;
-
-            if (!isPairDigit && !rawPair.isBlank() && discipline.isBlank()) {
-              discipline = rawPair;
-              pairNum = rowPair;
-            } else if (!isPairDigit
-                && !rawPair.isBlank()
-                && room.isBlank()
-                && discipline.length() <= 6) {
-              room = discipline;
-              discipline = rawPair;
-              pairNum = rowPair;
-            } else if (rawPair.isBlank()) {
-              pairNum = rowPair;
-            } else {
-              pairNum = rawPair.replaceAll("[^0-9]", "");
-            }
-
-            if (!isValidDiscipline(discipline)) {
-              continue;
-            }
-
-            if (pairNum.isBlank()) {
-              int inferredPair = r - startRow + 1;
-              pairNum =
-                  (inferredPair >= 1 && inferredPair <= 6) ? String.valueOf(inferredPair) : "0";
-            }
-
-            if (room.isBlank()) {
-              if (prevRoom != null && prevSubject != null && prevSubject.equals(discipline)) {
-                room = prevRoom;
-              }
-            } else {
-              prevRoom = room;
-              prevSubject = discipline;
-            }
-
-            List<List<String>> dayLessons = rawDayMap.computeIfAbsent(day, k -> new ArrayList<>());
-            dayLessons.add(List.of(pairNum, discipline, room));
-            totalLessonsExtracted++;
-
-            String currentSchedule = dayMap.getOrDefault(day, "");
-            String lessonLine =
-                String.format(
-                    "%s. %s%s\n", pairNum, discipline, room.isBlank() ? "" : " (" + room + ")");
-            dayMap.put(day, currentSchedule + lessonLine);
-          }
-        }
-      }
-    } else {
-      // Резервный режим, если таблица нестандартной структуры без якоря
-      Map<Integer, Day> rowToDay = new HashMap<>();
-      Day currentDay = null;
-      int firstDayRow = -1;
-      Day firstDetectedDay = null;
-      int currentDayRowCount = 0;
-
-      for (int r = scheduleStartIndex; r < grid.length; r++) {
-        Day rowExplicitDay = null;
-        for (int c = 0; c < Math.min(firstGroupCol, grid[r].length); c++) {
-          Day parsed = parseDay(grid[r][c]);
-          if (parsed != null) {
-            rowExplicitDay = parsed;
-            break;
-          }
+        boolean isPairDigit = PAIR_DIGIT_PATTERN.matcher(pairNumOrEmpty(rawPair)).matches();
+        String pairNum;
+        if (!isPairDigit && !rawPair.isBlank() && discipline.isBlank()) {
+          discipline = rawPair;
+          pairNum = rowPair;
+        } else if (!isPairDigit
+            && !rawPair.isBlank()
+            && room.isBlank()
+            && discipline.length() <= 6) {
+          room = discipline;
+          discipline = rawPair;
+          pairNum = rowPair;
+        } else if (rawPair.isBlank()) {
+          pairNum = rowPair;
+        } else {
+          String digits = rawPair.replaceAll("[^0-9]", "");
+          pairNum = digits.isEmpty() ? rowPair : digits.substring(0, 1);
         }
 
-        String rowPair = findRowPairNumber(grid, r, firstGroupCol, groupCols);
-
-        if (rowExplicitDay != null) {
-          if (currentDay == null || rowExplicitDay != currentDay) {
-            currentDay = rowExplicitDay;
-            currentDayRowCount = 0;
-            if (firstDetectedDay == null) {
-              firstDetectedDay = currentDay;
-              firstDayRow = r;
-            }
-          }
-        } else if (currentDay != null && currentDayRowCount >= 4 && "1".equals(rowPair)) {
-          Day nextDay = getNextStudyDay(currentDay);
-          if (nextDay != null) {
-            currentDay = nextDay;
-            currentDayRowCount = 0;
-          }
-        } else if (currentDay == null && firstDetectedDay == null && "1".equals(rowPair)) {
-          currentDay = Day.MONDAY;
-          firstDetectedDay = currentDay;
-          firstDayRow = r;
-          currentDayRowCount = 0;
+        if (!isValidDiscipline(discipline)) {
+          continue;
         }
 
-        if (currentDay != null) {
-          rowToDay.put(r, currentDay);
-          currentDayRowCount++;
-        }
-      }
-
-      if (firstDayRow > scheduleStartIndex && firstDetectedDay != null) {
-        Day prevDay =
-            firstDetectedDay == Day.MONDAY ? Day.MONDAY : getPreviousStudyDay(firstDetectedDay);
-        if (prevDay != null) {
-          for (int r = scheduleStartIndex; r < firstDayRow; r++) {
-            rowToDay.put(r, prevDay);
-          }
-        }
-      }
-
-      for (int r = scheduleStartIndex; r < grid.length; r++) {
-        Day currentDayRow = rowToDay.get(r);
-        if (currentDayRow == null) continue;
-
-        String rowPair = findRowPairNumber(grid, r, firstGroupCol, groupCols);
-
-        for (Map.Entry<Integer, String> entry : colToGroup.entrySet()) {
-          int gCol = entry.getKey();
-          String groupNum = entry.getValue();
-
-          String pairNum =
-              (gCol < grid[r].length && grid[r][gCol] != null)
-                  ? sanitizeMarkdown(grid[r][gCol])
-                  : "";
-          String discipline =
-              (gCol + 1 < grid[r].length && grid[r][gCol + 1] != null)
-                  ? sanitizeMarkdown(grid[r][gCol + 1])
-                  : "";
-          String room =
-              (gCol + 2 < grid[r].length && grid[r][gCol + 2] != null)
-                  ? sanitizeMarkdown(grid[r][gCol + 2])
-                  : "";
-
-          boolean isPairDigit = PAIR_DIGIT_PATTERN.matcher(pairNumOrEmpty(pairNum)).matches();
-          if (!isPairDigit && !pairNum.isBlank() && discipline.isBlank()) {
-            discipline = pairNum;
-            pairNum = rowPair;
-          } else if (!isPairDigit
-              && !pairNum.isBlank()
-              && room.isBlank()
-              && discipline.length() <= 6) {
-            room = discipline;
-            discipline = pairNum;
-            pairNum = rowPair;
-          } else if (pairNum.isBlank()) {
-            pairNum = rowPair;
+        if (pairNum.isBlank()) {
+          if (lastRowPairInDay == 0 || isZeroPairDiscipline(discipline)) {
+            pairNum = "0";
           } else {
-            pairNum = pairNum.replaceAll("[^0-9]", "");
-          }
-
-          if (isValidDiscipline(discipline)) {
-            newScheduleCache.computeIfAbsent(groupNum, k -> new HashMap<>());
-            Map<Day, String> dayMap = newScheduleCache.get(groupNum);
-
-            newRawCache.computeIfAbsent(groupNum, k -> new HashMap<>());
-            Map<Day, List<List<String>>> rawDayMap = newRawCache.get(groupNum);
-            List<List<String>> dayLessons =
-                rawDayMap.computeIfAbsent(currentDayRow, k -> new ArrayList<>());
-
-            if (pairNum.isBlank()) {
-              pairNum = "0";
-            }
-
-            if (room.isBlank() && !dayLessons.isEmpty()) {
-              List<String> prevLesson = dayLessons.get(dayLessons.size() - 1);
-              if (prevLesson.get(1).equalsIgnoreCase(discipline)
-                  && prevLesson.size() > 2
-                  && !prevLesson.get(2).isBlank()) {
-                room = prevLesson.get(2);
-              }
-            }
-
-            List<String> lessonTuple = List.of(pairNum, discipline, room);
-            if (!"0".equals(pairNum) && dayLessons.contains(lessonTuple)) {
-              continue;
-            }
-            dayLessons.add(lessonTuple);
-            totalLessonsExtracted++;
-
-            String currentSchedule = dayMap.getOrDefault(currentDayRow, "");
-            String lessonLine =
-                String.format(
-                    "%s. %s%s\n", pairNum, discipline, room.isBlank() ? "" : " (" + room + ")");
-            dayMap.put(currentDayRow, currentSchedule + lessonLine);
+            int inferredPair = lastRowPairInDay + 1;
+            pairNum = (inferredPair >= 1 && inferredPair <= 6) ? String.valueOf(inferredPair) : "0";
           }
         }
+
+        String prevKey = groupNum + ":" + currentDayRow.name();
+        if (room.isBlank()) {
+          String prevSubject = prevSubjectMap.get(prevKey);
+          String prevRoom = prevRoomMap.get(prevKey);
+          if (prevRoom != null && prevSubject != null && prevSubject.equalsIgnoreCase(discipline)) {
+            room = prevRoom;
+          } else {
+            prevSubjectMap.put(prevKey, discipline);
+            prevRoomMap.remove(prevKey);
+          }
+        } else {
+          prevRoomMap.put(prevKey, room);
+          prevSubjectMap.put(prevKey, discipline);
+        }
+
+        Map<Day, String> dayMap = newScheduleCache.computeIfAbsent(groupNum, k -> new HashMap<>());
+        Map<Day, List<List<String>>> rawDayMap =
+            newRawCache.computeIfAbsent(groupNum, k -> new HashMap<>());
+        List<List<String>> dayLessons =
+            rawDayMap.computeIfAbsent(currentDayRow, k -> new ArrayList<>());
+
+        List<String> lessonTuple = List.of(pairNum, discipline, room);
+        if (!"0".equals(pairNum) && dayLessons.contains(lessonTuple)) {
+          continue;
+        }
+        dayLessons.add(lessonTuple);
+        totalLessonsExtracted++;
+
+        String currentSchedule = dayMap.getOrDefault(currentDayRow, "");
+        String lessonLine =
+            String.format(
+                "%s. %s%s\n", pairNum, discipline, room.isBlank() ? "" : " (" + room + ")");
+        dayMap.put(currentDayRow, currentSchedule + lessonLine);
+      }
+
+      if (rowPairInt >= 1 && rowPairInt <= 6) {
+        lastRowPairInDay = rowPairInt;
       }
     }
 
@@ -1048,6 +955,120 @@ public class LessonScheduleService {
         "Разбор матрицы завершен: извлечено {} занятий для {} групп",
         totalLessonsExtracted,
         colToGroup.size());
+  }
+
+  private Map<Integer, Day> mapRowsToDays(
+      String[][] grid, int startRow, int firstGroupCol, Collection<Integer> groupCols) {
+    Map<Integer, Day> rowToDay = new HashMap<>();
+    Day currentDay = null;
+    int firstDayRow = -1;
+    Day firstDetectedDay = null;
+    int currentDayRowCount = 0;
+    int lastPairNum = 0;
+
+    for (int r = startRow; r < grid.length; r++) {
+      Day rowExplicitDay = null;
+      for (int c = 0; c < Math.min(firstGroupCol, grid[r].length); c++) {
+        Day parsed = parseDay(grid[r][c]);
+        if (parsed != null) {
+          rowExplicitDay = parsed;
+          break;
+        }
+      }
+
+      String rowPair = findRowPairNumber(grid, r, firstGroupCol, groupCols);
+      int pairInt = parsePairNumberOrDefault(rowPair, -1);
+
+      boolean pairResetToFirst =
+          (pairInt == 0 || pairInt == 1) && (lastPairNum >= 2 || currentDayRowCount >= 5);
+      boolean isTrailingPairOfPrevDay = pairInt >= 5 && lastPairNum >= 3 && pairInt >= lastPairNum;
+
+      if (pairResetToFirst && currentDay != null) {
+        Day nextDay =
+            (rowExplicitDay != null && rowExplicitDay != currentDay)
+                ? rowExplicitDay
+                : getNextStudyDay(currentDay);
+        if (nextDay != null) {
+          currentDay = nextDay;
+          currentDayRowCount = 0;
+          lastPairNum = 0;
+        }
+      } else if (rowExplicitDay != null) {
+        if (currentDay == null) {
+          currentDay = rowExplicitDay;
+          currentDayRowCount = 0;
+          lastPairNum = 0;
+          if (firstDetectedDay == null) {
+            firstDetectedDay = currentDay;
+            firstDayRow = r;
+          }
+        } else if (rowExplicitDay != currentDay && !isTrailingPairOfPrevDay) {
+          currentDay = rowExplicitDay;
+          currentDayRowCount = 0;
+          lastPairNum = 0;
+        }
+      } else if (currentDay == null && firstDetectedDay == null && (pairInt == 0 || pairInt == 1)) {
+        currentDay = Day.MONDAY;
+        firstDetectedDay = currentDay;
+        firstDayRow = r;
+        currentDayRowCount = 0;
+        lastPairNum = 0;
+      }
+
+      if (currentDay != null) {
+        rowToDay.put(r, currentDay);
+        currentDayRowCount++;
+        if (pairInt >= 1 && pairInt <= 6) {
+          lastPairNum = pairInt;
+        }
+      }
+    }
+
+    if (firstDayRow > startRow && firstDetectedDay != null) {
+      Day prevDay =
+          firstDetectedDay == Day.MONDAY ? Day.MONDAY : getPreviousStudyDay(firstDetectedDay);
+      if (prevDay != null) {
+        for (int r = startRow; r < firstDayRow; r++) {
+          rowToDay.put(r, prevDay);
+        }
+      }
+    }
+
+    if (rowToDay.isEmpty()) {
+      for (Day day : STUDY_DAYS) {
+        int dayStart = startRow - 1 + DAY_OFFSETS.get(day);
+        for (int r = dayStart; r < Math.min(dayStart + 6, grid.length); r++) {
+          if (r >= startRow) {
+            rowToDay.put(r, day);
+          }
+        }
+      }
+    }
+
+    return rowToDay;
+  }
+
+  private int parsePairNumberOrDefault(String pairStr, int defaultVal) {
+    if (pairStr == null || pairStr.isBlank()) {
+      return defaultVal;
+    }
+    String digits = pairStr.replaceAll("[^0-9]", "");
+    if (digits.isEmpty()) {
+      return defaultVal;
+    }
+    try {
+      return Integer.parseInt(digits);
+    } catch (NumberFormatException e) {
+      return defaultVal;
+    }
+  }
+
+  private boolean isZeroPairDiscipline(String discipline) {
+    if (discipline == null) {
+      return false;
+    }
+    String lower = discipline.toLowerCase();
+    return lower.contains("разговоры о важном") || lower.contains("классный час");
   }
 
   private String pairNumOrEmpty(String text) {
@@ -1095,8 +1116,15 @@ public class LessonScheduleService {
     if (discipline == null || discipline.isBlank()) {
       return false;
     }
-    String lower = discipline.toLowerCase();
-    return !lower.equals("н/п")
+    String trimmed = discipline.trim();
+    if (trimmed.length() <= 3 && trimmed.matches("^[-—._xXхХ…]+$")) {
+      return false;
+    }
+    String lower = trimmed.toLowerCase();
+    return !lower.equals("нет")
+        && !lower.equals("нет пар")
+        && !lower.equals("отсутствует")
+        && !lower.equals("н/п")
         && !lower.equals("№")
         && !lower.equals("каб")
         && !lower.equals("каб.")
@@ -1108,21 +1136,38 @@ public class LessonScheduleService {
 
   private String findRowPairNumber(
       String[][] grid, int r, int maxCol, Collection<Integer> groupCols) {
+    if (groupCols != null && !groupCols.isEmpty()) {
+      Map<String, Integer> freq = new LinkedHashMap<>();
+      String bestDigit = "";
+      int bestCount = 0;
+      for (int gCol : groupCols) {
+        if (gCol >= 0 && gCol < grid[r].length && grid[r][gCol] != null) {
+          String t = grid[r][gCol].trim();
+          if (PAIR_DIGIT_PATTERN.matcher(t).matches()) {
+            String digits = t.replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) {
+              String digit = digits.substring(0, 1);
+              int count = freq.merge(digit, 1, Integer::sum);
+              if (count > bestCount) {
+                bestCount = count;
+                bestDigit = digit;
+              }
+            }
+          }
+        }
+      }
+      if (!bestDigit.isEmpty()) {
+        return bestDigit;
+      }
+    }
     for (int c = 0; c < Math.min(maxCol, grid[r].length); c++) {
       String val = grid[r][c];
       if (val != null) {
         String t = val.trim();
         if (PAIR_DIGIT_PATTERN.matcher(t).matches()) {
-          return t.replaceAll("[^0-9]", "").substring(0, 1);
-        }
-      }
-    }
-    if (groupCols != null) {
-      for (int gCol : groupCols) {
-        if (gCol >= 0 && gCol < grid[r].length && grid[r][gCol] != null) {
-          String t = grid[r][gCol].trim();
-          if (PAIR_DIGIT_PATTERN.matcher(t).matches()) {
-            return t.replaceAll("[^0-9]", "").substring(0, 1);
+          String digits = t.replaceAll("[^0-9]", "");
+          if (!digits.isEmpty()) {
+            return digits.substring(0, 1);
           }
         }
       }

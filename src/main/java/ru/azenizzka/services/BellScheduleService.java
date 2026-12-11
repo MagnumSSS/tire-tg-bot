@@ -42,6 +42,7 @@ public class BellScheduleService {
 
   private static final Map<Integer, String> MONDAY_BELLS =
       Map.of(
+          0, "08:30–09:15",
           1, "09:20–10:05 | 10:10–10:55",
           2, "11:15–12:00 | 12:05–12:50",
           3, "13:20–14:05 | 14:10–14:55",
@@ -89,6 +90,7 @@ public class BellScheduleService {
       }
       case MONDAY -> {
         out.append("Расписание звонков на *Понедельник*\n\n");
+        out.append("*0 пара (Разговоры о важном):*\n08:30 09:15\n\n");
         bellRecess = BELL_MONDAY;
       }
       case SATURDAY -> {

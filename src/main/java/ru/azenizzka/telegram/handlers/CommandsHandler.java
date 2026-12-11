@@ -154,11 +154,12 @@ public class CommandsHandler implements Handler {
             .append("`\n");
       }
       bells.append(person.isMinimalistMode() ? "\n*Понедельник:*\n" : "\n🔔 *Понедельник:*\n");
-      for (int i = 1; i <= 6; i++) {
+      for (int i = 0; i <= 6; i++) {
+        String label = i == 0 ? "0 пара (Разговоры о важном)" : i + " пара";
         bells
             .append("*")
-            .append(i)
-            .append(" пара:* `")
+            .append(label)
+            .append(":* `")
             .append(bellScheduleService.getBellTime(Day.MONDAY, i))
             .append("`\n");
       }
